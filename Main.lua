@@ -5,11 +5,12 @@
 local TEP = TwitchEmotesPlus
 local C = TEP.Container
 
-local DEFAULTS = { asciiOnly = false, alwaysShow = false, yahooChat = true, yahooAnim = true, yahooStyle = "advanced" }
+local DEFAULTS = { asciiOnly = false, alwaysShow = false, yahooChat = true, yahooAnim = true, yahooBubbles = true, yahooStyle = "advanced", pfuiSkin = true }
 
 C:Register("db", function() return TwitchEmotesPlusDB end)
 
 C:Register("picker", function(c)
+	local up = c:Resolve("upstream")
 	return TEP.NewPicker({
 		catalog   = c:Resolve("emoteCatalog"),
 		kaomoji   = c:Resolve("kaomojiSource"),
@@ -17,6 +18,7 @@ C:Register("picker", function(c)
 		resolver  = c:Resolve("textureResolver"),
 		inserter  = c:Resolve("inserter"),
 		clipboard = c:Resolve("clipboard"),
+		editBox   = up.editBox,
 		db        = c:Resolve("db"),
 		print     = TEP.Print,
 	})
@@ -150,20 +152,39 @@ SlashCmdList["TWITCHEMOTESPLUS"] = function(msg)
 		end
 		if ys.SetStyle and ys.SetStyle(want) then
 			db.yahooStyle = want
-			TEP.Print("Yahoo art style: " .. want .. " (reopen the picker to refresh it)")
+			local picker = C.cache["picker"]
+			if picker and picker.IsShown() and picker.Refresh then picker.Refresh() end
+			TEP.Print("Yahoo art style: " .. want)
 		else
 			TEP.Print("Yahoo art style must be classic or advanced")
 		end
 	elseif cmd == "yahooanim" then
 		db.yahooAnim = not db.yahooAnim
-		C:Resolve("yahooChat").animActive = db.yahooAnim and true or false
+		local y = C:Resolve("yahooChat")
+		if y.SetAnimActive then y.SetAnimActive(db.yahooAnim) else y.animActive = db.yahooAnim and true or false end
 		TEP.Print("Yahoo smiley animation in chat: " .. (db.yahooAnim and "on" or "off"))
+	elseif cmd == "yahoobubbles" then
+		db.yahooBubbles = not db.yahooBubbles
+		C:Resolve("yahooChat").bubblesActive = db.yahooBubbles and true or false
+		TEP.Print("Yahoo smileys in chat bubbles: " .. (db.yahooBubbles and "on" or "off"))
 	elseif cmd == "ascii" then
 		db.asciiOnly = not db.asciiOnly
-		TEP.Print("ASCII-only kaomoji: " .. (db.asciiOnly and "on" or "off") .. " (applies next time the picker opens)")
+		local picker = C.cache["picker"]
+		if picker and picker.IsShown() and picker.Refresh then picker.Refresh() end
+		TEP.Print("ASCII-only kaomoji: " .. (db.asciiOnly and "on" or "off"))
 	elseif cmd == "always" then
 		db.alwaysShow = not db.alwaysShow
+		local launcher = C.cache["launcher"]
+		if launcher and launcher.Sync then launcher.Sync() end
 		TEP.Print("button always visible: " .. (db.alwaysShow and "on" or "off"))
+	elseif cmd == "skin" then
+		db.pfuiSkin = not db.pfuiSkin
+		local picker = C.cache["picker"]
+		if picker and picker.ApplySkin then picker.ApplySkin() end
+		TEP.Print("pfUI flat skin: " .. (db.pfuiSkin and "on" or "off") .. (_G["pfUI"] and "" or " (pfUI not detected)"))
+	elseif cmd == "resetpos" then
+		C:Resolve("picker").ResetPosition()
+		TEP.Print("picker position reset")
 	else
 		TEP.Print("/tep  toggle the picker")
 		TEP.Print("/tep status  show what was detected and used")
@@ -171,8 +192,11 @@ SlashCmdList["TWITCHEMOTESPLUS"] = function(msg)
 		TEP.Print("/tep ascii  toggle ASCII-only kaomoji")
 		TEP.Print("/tep yahoo  toggle Yahoo smileys as images in chat")
 		TEP.Print("/tep yahooanim  toggle their animation")
+		TEP.Print("/tep yahoobubbles  toggle Yahoo smileys in 3D chat bubbles")
 		TEP.Print("/tep yahoostyle [classic|advanced]  switch the Yahoo art")
 		TEP.Print("/tep always  keep the button visible outside typing")
+		TEP.Print("/tep skin  toggle pfUI flat skin (when pfUI is loaded)")
+		TEP.Print("/tep resetpos  reset the picker window position")
 	end
 end
 
@@ -201,7 +225,8 @@ f:SetScript("OnEvent", function(a, b, c)
 		if ys.SetStyle then ys.SetStyle(TwitchEmotesPlusDB.yahooStyle) end
 		local y = C:Resolve("yahooChat")
 		y.active = TwitchEmotesPlusDB.yahooChat and true or false
-		y.animActive = TwitchEmotesPlusDB.yahooAnim and true or false
+		y.bubblesActive = TwitchEmotesPlusDB.yahooBubbles and true or false
+		if y.SetAnimActive then y.SetAnimActive(TwitchEmotesPlusDB.yahooAnim) else y.animActive = TwitchEmotesPlusDB.yahooAnim and true or false end
 		if not y.Install() then TEP.Print("Yahoo chat images unavailable: ChatFrame_OnEvent not found") end
 	end)
 	if not okY then TEP.Print("Yahoo chat images disabled: " .. tostring(errY)) end

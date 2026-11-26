@@ -20,12 +20,67 @@ local C = TEP.Container
 C:Register("yahooChat", function(c)
 	local up = c:Resolve("upstream")
 	local src = c:Resolve("yahooSource")
+	local ins = c:Resolve("inserter")
 
-	local M = { active = false, animActive = false, installed = false, count = 0, deferred = {} }
+	local M = { active = false, animActive = false, bubblesActive = false, installed = false, count = 0, deferred = {} }
 	local byToken = {}   -- lower-case wire form of a code -> item
 	local byFile = {}    -- "Folder/sheet" -> image (both art styles, for the animator)
+	local byId = {}      -- safe ASCII file stem -> item (for |Htepy:<id>|h tooltips & shift-click)
+
+	-- Fallback chat event allowlist when TwitchEmotes' Emoticons_Settings is absent
+	local DEFAULT_CHAT_EVENTS = {
+		CHAT_MSG_SAY = true,
+		CHAT_MSG_YELL = true,
+		CHAT_MSG_GUILD = true,
+		CHAT_MSG_OFFICER = true,
+		CHAT_MSG_WHISPER = true,
+		CHAT_MSG_WHISPER_INFORM = true,
+		CHAT_MSG_PARTY = true,
+		CHAT_MSG_PARTY_LEADER = true,
+		CHAT_MSG_RAID = true,
+		CHAT_MSG_RAID_LEADER = true,
+		CHAT_MSG_RAID_WARNING = true,
+		CHAT_MSG_BATTLEGROUND = true,
+		CHAT_MSG_BATTLEGROUND_LEADER = true,
+		CHAT_MSG_CHANNEL = true,
+		CHAT_MSG_EMOTE = true,
+		CHAT_MSG_TEXT_EMOTE = true,
+	}
+
+	local driver = CreateFrame("Frame")
+	driver:Hide()
+
+	local function syncDriver()
+		if M.installed and M.animActive then
+			driver:Show()
+		else
+			driver:Hide()
+		end
+	end
+
+	function M.SetAnimActive(enabled)
+		M.animActive = enabled and true or false
+		syncDriver()
+	end
 
 	local function wire(code) return (string.gsub(code, "|", "||")) end
+
+	local function clickableEnabled()
+		local settings = _G["Emoticons_Settings"]
+		if type(settings) == "table" and settings["CLICKABLEEMOTES"] ~= nil then
+			return settings["CLICKABLEEMOTES"] and true or false
+		end
+		return true
+	end
+
+	local function bubblesAllowed()
+		if not (M.active and M.bubblesActive) then return false end
+		local settings = _G["Emoticons_Settings"]
+		if type(settings) == "table" and settings["BUBBLEEMOTES"] ~= nil then
+			return settings["BUBBLEEMOTES"] and true or false
+		end
+		return true
+	end
 
 	-- |Tpath:height:width:0:0:sheetW:sheetH:left:right:top:bottom|t  (frame `n`)
 	local function escapeFor(img, n)
@@ -38,7 +93,8 @@ C:Register("yahooChat", function(c)
 	end
 
 	function M.Build()
-		byToken, byFile, M.count, M.deferred = {}, {}, 0, {}
+		byToken, byFile, byId, M.count, M.deferred = {}, {}, {}, 0, {}
+		local deferredSeen = {}
 		local emo = up.emoticons()
 		local twitch = {}
 		if type(emo) == "table" then
@@ -49,10 +105,15 @@ C:Register("yahooChat", function(c)
 				if it.img then
 					for _, img in pairs(it.imgs or { it.img }) do
 						if img.key then byFile[img.key] = img end
+						if img.file and not byId[img.file] then byId[img.file] = it end
 					end
+					local lc = string.lower(it.text)
 					local token = string.lower(wire(it.text))
-					if twitch[string.lower(it.text)] then
-						M.deferred[#M.deferred + 1] = it.text      -- Twitch emote owns this code
+					if twitch[lc] then
+						if not deferredSeen[lc] then
+							deferredSeen[lc] = true
+							M.deferred[#M.deferred + 1] = it.text      -- Twitch emote owns this code
+						end
 					elseif not byToken[token] then
 						byToken[token] = it
 						M.count = M.count + 1
@@ -65,24 +126,239 @@ C:Register("yahooChat", function(c)
 	-- NOTE: the client's string library is Lua 5.0's. There, a gsub callback that
 	-- returns nothing replaces the match with an empty string (5.1 keeps it), so
 	-- every callback in this file returns the original text when it changes nothing.
-	local function rewrite(msg)
-		return (string.gsub(msg, "%S+", function(tok)
+	local function rewritePlain(segment, wrapLink)
+		return (string.gsub(segment, "%S+", function(tok)
 			local it = byToken[string.lower(tok)]
-			if it then return escapeFor(it.img, 0) end
+			if it and it.img then
+				local tex = escapeFor(it.img, 0)
+				if wrapLink and it.img.file then
+					return "|Htepy:" .. it.img.file .. "|h" .. tex .. "|h"
+				end
+				return tex
+			end
 			return tok
 		end))
 	end
 
+	local function rewrite(msg, wrapLink)
+		-- Peel a leading colour escape and trailing |r (e.g. Turtle WoW GM chat)
+		-- so tokens glued to |c<hex>/|r still match cleanly.
+		local prefix, suffix = "", ""
+		local color = string.match(msg, "^(|c%x%x%x%x%x%x%x%x)")
+		if color then
+			prefix = color
+			msg = string.sub(msg, string.len(color) + 1)
+			if string.sub(msg, -2) == "|r" then
+				suffix = "|r"
+				msg = string.sub(msg, 1, -3)
+			end
+		end
+
+		-- Fast path when there are no hyperlinks
+		if not string.find(msg, "|H", 1, true) then
+			return prefix .. rewritePlain(msg, wrapLink) .. suffix
+		end
+
+		-- Preserve |H...|h...|h hyperlinks untouched
+		local out = {}
+		local pos, len = 1, string.len(msg)
+		while pos <= len do
+			local hStart = string.find(msg, "|H", pos, true)
+			if not hStart then
+				out[#out + 1] = rewritePlain(string.sub(msg, pos, len), wrapLink)
+				break
+			end
+			if hStart > pos then
+				out[#out + 1] = rewritePlain(string.sub(msg, pos, hStart - 1), wrapLink)
+			end
+			local hMid = string.find(msg, "|h", hStart + 2, true)
+			local hEnd = hMid and string.find(msg, "|h", hMid + 2, true)
+			if hEnd then
+				out[#out + 1] = string.sub(msg, hStart, hEnd + 1)
+				pos = hEnd + 2
+			elseif hMid then
+				out[#out + 1] = string.sub(msg, hStart, hMid + 1)
+				pos = hMid + 2
+			else
+				out[#out + 1] = string.sub(msg, hStart, len)
+				break
+			end
+		end
+		return prefix .. table.concat(out) .. suffix
+	end
+
+	-- ── Clickable / hoverable Yahoo hyperlinks (|Htepy:<file>|h) ──────────────
+	local hyperlinksHooked = false
+	local function installHyperlinks()
+		if hyperlinksHooked then return end
+		hyperlinksHooked = true
+
+		local origSetItemRef = _G["SetItemRef"]
+		if type(origSetItemRef) == "function" then
+			_G["SetItemRef"] = function(link, text, button, chatFrame)
+				if type(link) == "string" and string.sub(link, 1, 5) == "tepy:" then
+					if clickableEnabled() and IsShiftKeyDown() then
+						local it = byId[string.sub(link, 6)]
+						if it then ins.Insert(wire(it.text) .. " ") end
+					end
+					return
+				end
+				return origSetItemRef(link, text, button, chatFrame)
+			end
+		end
+
+		local function onHyperlinkEnter(self, link)
+			local l = link or arg1
+			if type(l) == "string" and clickableEnabled() and string.sub(l, 1, 5) == "tepy:" then
+				local it = byId[string.sub(l, 6)]
+				if it then
+					GameTooltip:SetOwner(self or this, "ANCHOR_CURSOR")
+					GameTooltip:SetText(it.label or "Yahoo", 1, 0.82, 0)
+					GameTooltip:AddLine(wire(it.text), 1, 1, 1)
+					GameTooltip:AddLine("Shift-click to insert.", 0.7, 0.7, 0.7)
+					GameTooltip:Show()
+				end
+			end
+		end
+
+		local function onHyperlinkLeave(self, link)
+			local l = link or arg1
+			if type(l) == "string" and string.sub(l, 1, 5) == "tepy:" then
+				GameTooltip:Hide()
+			end
+		end
+
+		for i = 1, (NUM_CHAT_WINDOWS or 10) do
+			local cf = _G["ChatFrame" .. i]
+			if cf and cf.HookScript then
+				pcall(cf.HookScript, cf, "OnHyperlinkEnter", onHyperlinkEnter)
+				pcall(cf.HookScript, cf, "OnHyperlinkLeave", onHyperlinkLeave)
+			end
+		end
+	end
+
+	-- ── 3D Chat Bubbles (ClassicAPI C_ChatBubbles, coexists with TwitchEmotes) ─
+	local bubblesInstalled = false
+	local function bubbleDisplayFS(bubble)
+		if bubble.frame and bubble.frame.text then
+			return bubble.frame.text
+		end
+		return bubble.tepEngineFS or bubble.tweEngineFS
+	end
+
+	local function applyBubbleYahoo(bubble)
+		local overlay = bubble.tepOverlay
+		if not bubblesAllowed() then
+			if overlay then overlay:Hide() end
+			return
+		end
+		-- If TwitchEmotes already drew its own overlay for this bubble, rewrite
+		-- Yahoo codes in-place inside it so both sets coexist on the same bubble.
+		local twe = bubble.tweOverlay
+		if twe and twe:IsShown() then
+			if overlay then overlay:Hide() end
+			local raw = twe:GetText()
+			if raw and raw ~= "" then
+				local ok, out = pcall(rewrite, raw, false)
+				if ok and type(out) == "string" and out ~= raw and out ~= "" then
+					twe:SetText(out)
+				end
+			end
+			return
+		end
+
+		local fs = bubbleDisplayFS(bubble)
+		if not fs or not overlay then return end
+		local raw = fs:GetText()
+		if raw and raw ~= "" then
+			local ok, out = pcall(rewrite, raw, false)
+			if ok and type(out) == "string" and out ~= raw and out ~= "" then
+				local r, g, b, a = fs:GetTextColor()
+				overlay:SetText(out)
+				overlay:SetTextColor(r, g, b, a)
+				overlay:Show()
+				fs:Hide()
+				return
+			end
+		end
+		overlay:Hide()
+		if not (twe and twe:IsShown()) then fs:Show() end
+	end
+
+	local function scanBubbles()
+		if not (C_ChatBubbles and C_ChatBubbles.GetAllChatBubbles) then return end
+		for _, bubble in ipairs(C_ChatBubbles.GetAllChatBubbles()) do
+			if bubble.tepEngineFS == nil then
+				bubble.tepEngineFS = bubble.tweEngineFS or false
+				if not bubble.tepEngineFS then
+					for j = 1, bubble:GetNumRegions() do
+						local region = select(j, bubble:GetRegions())
+						if region and region:GetObjectType() == "FontString" then
+							bubble.tepEngineFS = region
+							break
+						end
+					end
+				end
+				if bubble.tepEngineFS then
+					local fs = bubbleDisplayFS(bubble)
+					local ov = fs:GetParent():CreateFontString(nil, "OVERLAY")
+					local font, size, flags = fs:GetFont()
+					if font then ov:SetFont(font, size, flags) end
+					ov:SetPoint("CENTER", fs, "CENTER", 0, 0)
+					ov:Hide()
+					bubble.tepOverlay = ov
+					if bubble.HookScript then
+						pcall(bubble.HookScript, bubble, "OnShow", function(b)
+							if b.tepOverlay then b.tepOverlay:Hide() end
+						end)
+					end
+				end
+			end
+			if bubble.tepEngineFS then
+				applyBubbleYahoo(bubble)
+			end
+		end
+	end
+
+	local function installBubbles()
+		if bubblesInstalled then return end
+		if not (C_ChatBubbles and C_ChatBubbles.GetAllChatBubbles and RunNextFrame) then return end
+		bubblesInstalled = true
+		local bf = CreateFrame("Frame")
+		bf:RegisterEvent("CHAT_MSG_SAY")
+		bf:RegisterEvent("CHAT_MSG_YELL")
+		bf:RegisterEvent("CHAT_MSG_PARTY")
+		bf:RegisterEvent("CHAT_MSG_PARTY_LEADER")
+		bf:RegisterEvent("CHAT_MSG_MONSTER_SAY")
+		bf:RegisterEvent("CHAT_MSG_MONSTER_YELL")
+		bf:RegisterEvent("CHAT_MSG_MONSTER_PARTY")
+		bf:SetScript("OnEvent", function()
+			if bubblesAllowed() then
+				-- Defer 3 frames (1 frame after TwitchEmotes' 2-frame defer) so
+				-- bubble.tweOverlay is already populated if Twitch emotes matched.
+				RunNextFrame(function()
+					RunNextFrame(function()
+						RunNextFrame(scanBubbles)
+					end)
+				end)
+			end
+		end)
+	end
+
 	function M.Install()
-		if M.installed then return true end
+		if M.installed then
+			syncDriver()
+			return true
+		end
 		local prev = _G["ChatFrame_OnEvent"]
 		if type(prev) ~= "function" then return false end
 		M.Build()
 		_G["ChatFrame_OnEvent"] = function(ev, ...)
 			if M.active and arg1 and type(ev) == "string" and string.sub(ev, 1, 9) == "CHAT_MSG_" then
 				local settings = _G["Emoticons_Settings"]
-				if type(settings) ~= "table" or settings[ev] then
-					local ok, out = pcall(rewrite, arg1)
+				local allowed = (type(settings) == "table") and settings[ev] or DEFAULT_CHAT_EVENTS[ev]
+				if allowed then
+					local ok, out = pcall(rewrite, arg1, clickableEnabled())
 					-- a failure, or an empty result for a non-empty message, keeps the original
 					if ok and type(out) == "string" and (out ~= "" or arg1 == "") then
 						arg1 = out
@@ -91,7 +367,10 @@ C:Register("yahooChat", function(c)
 			end
 			return prev(ev, ...)
 		end
+		installHyperlinks()
+		installBubbles()
 		M.installed = true
+		syncDriver()
 		return true
 	end
 
@@ -115,9 +394,11 @@ C:Register("yahooChat", function(c)
 		if new ~= txt and new ~= "" then region:SetText(new) end
 	end
 
-	local driver = CreateFrame("Frame")
 	driver:SetScript("OnUpdate", function(a, b)
-		if not (M.installed and M.animActive) then return end
+		if not (M.installed and M.animActive) then
+			driver:Hide()
+			return
+		end
 		local el = b or arg1 or 0
 		clock = clock + el
 		since = since + el
@@ -126,10 +407,19 @@ C:Register("yahooChat", function(c)
 		for i = 1, (NUM_CHAT_WINDOWS or 10) do
 			local cf = _G["ChatFrame" .. i]
 			if cf and cf:IsShown() then
-				local regions = { cf:GetRegions() }
-				for j = 1, #regions do
-					local r = regions[j]
+				local n = cf:GetNumRegions()
+				for j = 1, n do
+					local r = select(j, cf:GetRegions())
 					if r and r:GetObjectType() == "FontString" then updateRegion(r) end
+				end
+			end
+		end
+		if M.bubblesActive and C_ChatBubbles and C_ChatBubbles.GetAllChatBubbles then
+			for _, bubble in ipairs(C_ChatBubbles.GetAllChatBubbles()) do
+				if bubble.tepOverlay and bubble.tepOverlay:IsShown() then
+					updateRegion(bubble.tepOverlay)
+				elseif bubble.tweOverlay and bubble.tweOverlay:IsShown() then
+					updateRegion(bubble.tweOverlay)
 				end
 			end
 		end

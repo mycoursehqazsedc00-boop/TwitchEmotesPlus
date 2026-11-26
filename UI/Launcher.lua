@@ -48,18 +48,15 @@ function TEP.NewLauncher(deps)
 	btn:SetScript("OnEnter", function()
 		GameTooltip:SetOwner(btn, "ANCHOR_TOP")
 		GameTooltip:SetText("Emote picker", 1, 0.82, 0)
-		GameTooltip:AddLine("Click to browse emotes and kaomoji.", 0.7, 0.7, 0.7)
+		GameTooltip:AddLine("Click to browse emotes, kaomoji, and Yahoo smileys.", 0.7, 0.7, 0.7)
 		GameTooltip:Show()
 	end)
 	btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-	-- show with the chat edit box (or always, if the user asked for that)
-	local driver = CreateFrame("Frame")
-	local since = 0
-	driver:SetScript("OnUpdate", function(a, b)
-		since = since + (b or arg1 or 0)
-		if since < 0.15 then return end
-		since = 0
+	-- show with the chat edit box (or always, if the user asked for that);
+	-- prefer HookScript on the edit box for 0 idle OnUpdate overhead, falling
+	-- back to a light poll only if the edit box isn't hookable yet.
+	local function sync()
 		local eb = deps.editBox()
 		local want = db.alwaysShow or (eb and eb:IsVisible())
 		if want then
@@ -67,8 +64,29 @@ function TEP.NewLauncher(deps)
 		elseif btn:IsShown() then
 			btn:Hide()
 		end
-	end)
+	end
 
+	local hooked = false
+	local eb0 = deps.editBox()
+	if eb0 and eb0.HookScript then
+		local ok1 = pcall(eb0.HookScript, eb0, "OnShow", sync)
+		local ok2 = pcall(eb0.HookScript, eb0, "OnHide", sync)
+		hooked = ok1 and ok2
+	end
+
+	if not hooked then
+		local driver = CreateFrame("Frame")
+		local since = 0
+		driver:SetScript("OnUpdate", function(a, b)
+			since = since + (b or arg1 or 0)
+			if since < 0.15 then return end
+			since = 0
+			sync()
+		end)
+	end
+
+	sync()
+	L.Sync = sync
 	L.button = btn
 	return L
 end

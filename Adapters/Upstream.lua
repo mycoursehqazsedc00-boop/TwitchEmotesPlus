@@ -90,8 +90,8 @@ C:Register("emoteCatalog", function(c)
 		for code, key in pairs(emo) do
 			local entry = dp[key]
 			if type(entry) == "string" then
-				local item = { code = code, key = key, lc = string.lower(code) }
 				local name = packName(entry)
+				local item = { code = code, key = key, lc = string.lower(code), pack = name }
 				local pack = byPack[name]
 				if not pack then
 					pack = { name = name, items = {} }

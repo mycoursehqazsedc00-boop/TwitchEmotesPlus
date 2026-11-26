@@ -11,7 +11,7 @@
 --
 -- NewPicker(deps) takes everything it needs by injection and touches no
 -- upstream global; deps = { catalog, kaomoji, yahoo, resolver, inserter,
--- clipboard, db, print }.
+-- clipboard, editBox, db, print }.
 --
 -- Script handlers read both positional args and the this/arg1 globals, so they
 -- work whether or not ClassicAPI's modern script args are switched on.
@@ -32,6 +32,7 @@ local GROUPS = { "emote", "kao", "yahoo" }
 local GROUP_LABEL = { emote = "Twitch Emote", kao = "Kaomoji", yahoo = "Yahoo" }
 local GROUP_NOUN  = { emote = "emotes", kao = "kaomoji", yahoo = "Yahoo codes" }
 local RECENT_KEY  = { emote = "recentEmotes", kao = "recentKao", yahoo = "recentYahoo" }
+local FAV_KEY     = { emote = "favEmotes", kao = "favKao", yahoo = "favYahoo" }
 local RECENT_MAX = 30
 
 local PANEL_BACKDROP = {
@@ -41,12 +42,21 @@ local PANEL_BACKDROP = {
 	insets = { left = 3, right = 3, top = 3, bottom = 3 },
 }
 
+local PFUI_BACKDROP = {
+	bgFile = "Interface\\Buttons\\WHITE8X8",
+	edgeFile = "Interface\\Buttons\\WHITE8X8",
+	tile = true, tileSize = 8, edgeSize = 1,
+	insets = { left = 0, right = 0, top = 0, bottom = 0 },
+}
+
+local STAR_ICON = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1"
+
 -- ── sprite-sheet animation (same frame layout the upstream animator uses) ────
 local function frameNumber(a, t)
-	if a.pingpong then
-		local v = math.floor((t * a.framerate) % ((a.nFrames * 2) - 1))
-		if v > a.nFrames then v = a.nFrames - (v % a.nFrames) end
-		if v >= a.nFrames then v = a.nFrames - 1 end
+	if a.pingpong and a.nFrames > 1 then
+		local span = a.nFrames - 1
+		local v = math.floor((t * a.framerate) % (span * 2))
+		if v >= a.nFrames then v = (span * 2) - v end
 		return v
 	end
 	return math.floor((t * a.framerate) % a.nFrames)
@@ -134,6 +144,7 @@ function TEP.NewPicker(deps)
 	local yahooHidden = {}   -- Yahoo codes removed because a Twitch emote has the same code
 	local byText = { kao = {}, yahoo = {} }
 	local allOf  = { kao = {}, yahoo = {} }
+	local favSet = { emote = {}, kao = {}, yahoo = {} }
 	local cur            -- selected container
 	local query = ""
 	local shown = {}     -- items currently in the grid (after search)
@@ -157,6 +168,10 @@ function TEP.NewPicker(deps)
 	frame:SetScript("OnDragStop", function()
 		frame:StopMovingOrSizing()
 		P.moved = true
+		local point, _, relPoint, x, y = frame:GetPoint(1)
+		if point and relPoint and x and y then
+			db.pos = { point, relPoint, math.floor(x + 0.5), math.floor(y + 0.5) }
+		end
 	end)
 	frame:Hide()
 	if UISpecialFrames then table.insert(UISpecialFrames, "TwitchEmotesPlusPicker") end
@@ -173,6 +188,8 @@ function TEP.NewPicker(deps)
 	local cells = {}
 	local gridScroll
 	local RefreshGrid
+	local Recompute
+	local hasAnim = false
 	local clock, acc = 0, 0
 
 	-- dropdown buttons ---------------------------------------------------------
@@ -226,10 +243,20 @@ function TEP.NewPicker(deps)
 
 	local search = CreateFrame("EditBox", "TwitchEmotesPlusSearch", frame, "InputBoxTemplate")
 	search:SetPoint("TOPLEFT", frame, "TOPLEFT", 66, -59)
-	search:SetWidth(300)
+	search:SetWidth(282)
 	search:SetHeight(20)
 	search:SetAutoFocus(false)
 	search:SetMaxLetters(40)
+
+	local clearBtn = CreateFrame("Button", nil, frame)
+	clearBtn:SetWidth(18)
+	clearBtn:SetHeight(18)
+	clearBtn:SetPoint("LEFT", search, "RIGHT", 4, 0)
+	clearBtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+	local clearLbl = clearBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	clearLbl:SetAllPoints(clearBtn)
+	clearLbl:SetText("x")
+	clearBtn:Hide()
 
 	local footer = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	footer:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 14, 32)
@@ -271,13 +298,59 @@ function TEP.NewPicker(deps)
 		while #list > RECENT_MAX do table.remove(list) end
 	end
 
-	local function onCellClick(b)
+	local function rebuildFavSets()
+		for _, kind in ipairs(GROUPS) do
+			local set = {}
+			local list = db[FAV_KEY[kind]]
+			if type(list) == "table" then
+				for i = 1, #list do set[list[i]] = true end
+			end
+			favSet[kind] = set
+		end
+	end
+
+	local function isFav(kind, key)
+		return key and favSet[kind] and favSet[kind][key] and true or false
+	end
+
+	local function toggleFav(kind, key)
+		local fkey = FAV_KEY[kind]
+		local list = db[fkey]
+		if not list then list = {}; db[fkey] = list end
+		if favSet[kind][key] then
+			favSet[kind][key] = nil
+			for i = #list, 1, -1 do
+				if list[i] == key then table.remove(list, i) end
+			end
+			return false
+		else
+			favSet[kind][key] = true
+			table.insert(list, 1, key)
+			return true
+		end
+	end
+
+	local function onCellClick(b, button)
 		local text = textOf(b)
 		if not text then return end
+		local btn = button or arg1
+		if btn == "RightButton" then
+			local favKey = (b.kind == "emote") and text or b.item.text
+			local added = toggleFav(b.kind, favKey)
+			if b.fav then
+				if added then b.fav:Show() else b.fav:Hide() end
+			end
+			if cur and cur.fav then Recompute() end
+			if GameTooltip:IsOwned(b) then
+				GameTooltip:Hide()
+				b:GetScript("OnEnter")()
+			end
+			return
+		end
 		if IsShiftKeyDown() then
 			if deps.clipboard.Available() then
 				deps.clipboard.Copy(text)
-				deps.print("copied " .. text .. " to the clipboard")
+				deps.print("copied " .. disp(text) .. " to the clipboard")
 			else
 				deps.print("clipboard unavailable (needs ClassicAPI)")
 			end
@@ -289,18 +362,22 @@ function TEP.NewPicker(deps)
 		stash = nil
 		-- recents of the text groups are keyed by the original code, not the emote that replaced it
 		remember(b.kind, (b.kind == "emote") and text or b.item.text)
+		if cur and cur.recent then Recompute() end
 	end
 
 	local function onCellEnter(b)
 		if not b.item then return end
+		local favKey = (b.kind == "emote") and b.item.code or b.item.text
 		GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
 		if b.kind == "emote" then
 			GameTooltip:SetText(b.item.code, 1, 0.82, 0)
+			if b.item.pack then GameTooltip:AddLine("Pack: " .. b.item.pack, 0.6, 0.8, 1) end
 		else
 			GameTooltip:SetText(b.item.label or GROUP_LABEL[b.kind], 1, 0.82, 0)
 			GameTooltip:AddLine(disp(b.item.text), 1, 1, 1)
 		end
 		GameTooltip:AddLine("Click: insert. Shift-click: copy.", 0.7, 0.7, 0.7)
+		GameTooltip:AddLine(isFav(b.kind, favKey) and "Right-click: remove favorite." or "Right-click: favorite.", 0.7, 0.7, 0.7)
 		GameTooltip:Show()
 	end
 
@@ -338,17 +415,23 @@ function TEP.NewPicker(deps)
 			b.lbl:SetText(disp(item.text))
 			b.lbl:Show()
 		end
+		local favKey = (kind == "emote") and item.code or item.text
+		if b.fav then
+			if isFav(kind, favKey) then b.fav:Show() else b.fav:Hide() end
+		end
 	end
 
 	RefreshGrid = function()
 		local L = LAYOUTS[layoutKind or "emote"]
 		local first = gridScroll.offset * L.cols
 		local visible = L.cols * L.rows
+		hasAnim = false
 		for i = 1, POOL do
 			local b = cells[i]
 			local item = (i <= visible) and shown[first + i] or nil
 			if item then
 				bindCell(b, item, cur.kind)
+				if b.anim then hasAnim = true end
 				b:Show()
 			else
 				b.item, b.anim = nil, nil
@@ -373,9 +456,15 @@ function TEP.NewPicker(deps)
 		lbl:SetPoint("LEFT", b, "LEFT", 4, 0)
 		lbl:SetPoint("RIGHT", b, "RIGHT", -2, 0)
 		lbl:SetJustifyH("LEFT")
-		b.ico, b.lbl = ico, lbl
-		b:RegisterForClicks("LeftButtonUp")
-		b:SetScript("OnClick", function() onCellClick(b) end)
+		local fav = b:CreateTexture(nil, "OVERLAY")
+		fav:SetWidth(10)
+		fav:SetHeight(10)
+		fav:SetPoint("TOPRIGHT", b, "TOPRIGHT", -1, -1)
+		fav:SetTexture(STAR_ICON)
+		fav:Hide()
+		b.ico, b.lbl, b.fav = ico, lbl, fav
+		b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+		b:SetScript("OnClick", function(self, button) onCellClick(b, button) end)
 		b:SetScript("OnEnter", function() onCellEnter(b) end)
 		b:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	end
@@ -397,6 +486,7 @@ function TEP.NewPicker(deps)
 
 	-- animate the visible sprite-sheet icons (~30 fps; only runs while shown)
 	frame:SetScript("OnUpdate", function(a, b)
+		if not hasAnim then return end
 		local el = b or arg1 or 0
 		clock = clock + el
 		acc = acc + el
@@ -531,9 +621,10 @@ function TEP.NewPicker(deps)
 	end
 
 	local function itemsOf(view)
-		if view.recent then
+		local listKey = view.recent or view.fav
+		if listKey then
 			local out = {}
-			local list = db[view.recent] or {}
+			local list = db[listKey] or {}
 			for i = 1, #list do
 				local it
 				if view.kind == "emote" then
@@ -581,6 +672,7 @@ function TEP.NewPicker(deps)
 			end
 		end
 		local all = allOf[kind]
+		views[#views + 1] = { id = kind .. "/fav", kind = kind, name = "Favorites", fav = FAV_KEY[kind] }
 		views[#views + 1] = { id = kind .. "/recent", kind = kind, name = "Recent", recent = RECENT_KEY[kind] }
 		if #all > 0 then
 			views[#views + 1] = { id = kind .. "/all", kind = kind, name = "All " .. GROUP_NOUN[kind],
@@ -593,6 +685,7 @@ function TEP.NewPicker(deps)
 		cat = deps.catalog.Get()
 		views = {}
 		yahooHidden = {}
+		rebuildFavSets()
 
 		lcMap = {}
 		for _, it in ipairs(cat.all) do
@@ -600,6 +693,7 @@ function TEP.NewPicker(deps)
 		end
 
 		if cat.available then
+			views[#views + 1] = { id = "emote/fav", kind = "emote", name = "Favorites", fav = "favEmotes" }
 			views[#views + 1] = { id = "emote/recent", kind = "emote", name = "Recent", recent = "recentEmotes" }
 			views[#views + 1] = { id = "emote/all", kind = "emote", name = "All emotes",
 			                      label = "All emotes (" .. cat.total .. ")", items = cat.all }
@@ -633,7 +727,7 @@ function TEP.NewPicker(deps)
 		return out
 	end
 
-	local function Recompute()
+	Recompute = function()
 		local L = LAYOUTS[cur.kind]
 		applyLayout(cur.kind)
 		local base
@@ -659,12 +753,25 @@ function TEP.NewPicker(deps)
 		end
 	end
 
+	local searchDebounce = CreateFrame("Frame")
+	local searchWait = 0
+	searchDebounce:Hide()
+	searchDebounce:SetScript("OnUpdate", function(a, b)
+		searchWait = searchWait + (b or arg1 or 0)
+		if searchWait < 0.08 then return end
+		searchWait = 0
+		searchDebounce:Hide()
+		if cur then Recompute() end
+	end)
+
 	SelectView = function(view)
 		cur = view
 		db.lastView = view.id
+		searchDebounce:Hide()
 		suppress = true
 		search:SetText("")
 		suppress = nil
+		clearBtn:Hide()
 		query = ""
 		Recompute()
 	end
@@ -672,6 +779,23 @@ function TEP.NewPicker(deps)
 	search:SetScript("OnTextChanged", function()
 		if suppress then return end
 		query = string.lower(search:GetText() or "")
+		if query ~= "" then
+			clearBtn:Show()
+			searchWait = 0
+			searchDebounce:Show()
+		else
+			clearBtn:Hide()
+			searchDebounce:Hide()
+			if cur then Recompute() end
+		end
+	end)
+	clearBtn:SetScript("OnClick", function()
+		searchDebounce:Hide()
+		suppress = true
+		search:SetText("")
+		suppress = nil
+		clearBtn:Hide()
+		query = ""
 		if cur then Recompute() end
 	end)
 	search:SetScript("OnEnterPressed", function() search:ClearFocus() end)
@@ -690,7 +814,62 @@ function TEP.NewPicker(deps)
 	end)
 
 	-- public -----------------------------------------------------------------
+	local function usePfuiSkin()
+		return (_G["pfUI"] ~= nil) and (db.pfuiSkin ~= false)
+	end
+
+	function P.ApplySkin()
+		local pf = usePfuiSkin()
+		local bd = pf and PFUI_BACKDROP or PANEL_BACKDROP
+		frame:SetBackdrop(bd)
+		if pf then
+			frame:SetBackdropColor(0.05, 0.05, 0.05, 0.92)
+			frame:SetBackdropBorderColor(0.2, 0.2, 0.2, 1)
+		else
+			frame:SetBackdropColor(0.06, 0.06, 0.08, 0.96)
+			frame:SetBackdropBorderColor(1, 1, 1, 1)
+		end
+		menu:SetBackdrop(bd)
+		if pf then
+			menu:SetBackdropColor(0.04, 0.04, 0.04, 0.96)
+			menu:SetBackdropBorderColor(0.2, 0.2, 0.2, 1)
+		else
+			menu:SetBackdropColor(0.05, 0.05, 0.07, 0.98)
+			menu:SetBackdropBorderColor(1, 0.82, 0, 1)
+		end
+		for _, kind in ipairs(GROUPS) do
+			dropBtn[kind]:SetBackdrop(bd)
+		end
+		updateButtons()
+	end
+
+	local function placeDefault()
+		frame:ClearAllPoints()
+		local eb = deps.editBox and deps.editBox()
+		if eb then
+			frame:SetPoint("BOTTOMLEFT", eb, "TOPLEFT", 0, 10)
+		else
+			frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+		end
+	end
+
+	function P.ResetPosition()
+		db.pos = nil
+		P.moved = nil
+		placeDefault()
+	end
+
+	function P.Refresh()
+		if not frame:IsShown() then return end
+		local keep = cur and cur.id
+		ascii:SetChecked(db.asciiOnly and true or false)
+		buildViews()
+		local v = (keep and findView(keep)) or (db.lastView and findView(db.lastView)) or firstView()
+		if v then SelectView(v) end
+	end
+
 	function P.Open()
+		P.ApplySkin()
 		buildViews()
 		stash = deps.inserter.Snapshot()
 		ascii:SetChecked(db.asciiOnly and true or false)
@@ -700,12 +879,12 @@ function TEP.NewPicker(deps)
 			return
 		end
 		if not P.moved then
-			frame:ClearAllPoints()
-			local eb = _G["ChatFrameEditBox"]
-			if eb then
-				frame:SetPoint("BOTTOMLEFT", eb, "TOPLEFT", 0, 10)
+			if type(db.pos) == "table" and db.pos[1] and db.pos[2] then
+				frame:ClearAllPoints()
+				frame:SetPoint(db.pos[1], UIParent, db.pos[2], db.pos[3] or 0, db.pos[4] or 0)
+				P.moved = true
 			else
-				frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+				placeDefault()
 			end
 		end
 		frame:Show()

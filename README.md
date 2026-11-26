@@ -32,9 +32,9 @@ That is the only client mod used. TwitchEmotes states which ClassicAPI version i
 
 - **Picker button** beside the chat edit box. It shows while you are typing; `/tep always` keeps it visible.
 - **Three separate dropdowns**: **Twitch Emote**, **Kaomoji** and **Yahoo**, each opening a scrolling menu of containers.
-  - *Twitch Emote*: Recent, All emotes, then one container per emote pack.
-  - *Kaomoji*: Recent, All kaomoji, then one container per category: Happy, Excited, Love, Sad, Angry, Surprised, Confused, Shy, Shrug and meh, Cool and sleepy, Animals, Actions, Table flip, Greetings, Classic smileys, Objects, Extended (needs glyphs).
-  - *Yahoo*: Recent, All Yahoo codes, then **Standard list** (the 61 emoticons of Yahoo's picker, in the website table's order), **Hidden emoticons** (the other 36), and 11 themes: Happy and laughing, Love and kisses, Sad hurt and sick, Angry and mischievous, Thinking and doubt, Attitude and reactions, Silly and party, Characters, Animals and creatures, Objects and symbols, Hands and gestures.
+  - *Twitch Emote*: Favorites, Recent, All emotes, then one container per emote pack.
+  - *Kaomoji*: Favorites, Recent, All kaomoji, then one container per category: Happy, Excited, Love, Sad, Angry, Surprised, Confused, Shy, Shrug and meh, Cool and sleepy, Animals, Actions, Table flip, Greetings, Classic smileys, Objects, Extended (needs glyphs).
+  - *Yahoo*: Favorites, Recent, All Yahoo codes, then **Standard list** (the 61 emoticons of Yahoo's picker, in the website table's order), **Hidden emoticons** (the other 36), and 11 themes: Happy and laughing, Love and kisses, Sad hurt and sick, Angry and mischievous, Thinking and doubt, Attitude and reactions, Silly and party, Characters, Animals and creatures, Objects and symbols, Hands and gestures.
 - **Virtualized grid.** Only about 80 buttons exist however many emotes are installed, so thousands of emotes scroll smoothly with the mouse wheel or the slider. Long dropdown menus scroll the same way.
 - **Packs discovered automatically** from the folder each emote lives in, so packs added by future TwitchEmotes releases show up with no change here.
 - **Animated icons** in the grid for sprite-sheet emotes, using the same frame layout as TwitchEmotes.
@@ -43,9 +43,12 @@ That is the only client mod used. TwitchEmotes states which ClassicAPI version i
 - **97 Yahoo Messenger emoticons with their original art**, each with its text code and an English name; search works on the code, the name and the theme. Two art styles: **advanced** (the Yahoo Messenger 9.0 beta pack, 22 px, smoother animation; the default) and **classic** (the original 18 px set). `:ar!` and `[..]` exist only in the classic style and are used in both. Switch with `/tep yahoostyle`. See [Yahoo emoticon art](#yahoo-emoticon-art).
 - **Yahoo smileys become images in chat.** Whole-word codes such as `:)`, `>:D<` or `:-bd` in incoming messages are replaced by the animated image (case-insensitive). TwitchEmotes cannot do this itself, so TwitchEmotes+ has its own filter. `|` travels as `||` in WoW chat, and the picker inserts that form. Codes containing `|` or `%` are handled; if you would rather keep Yahoo codes as plain text use `/tep yahoo`.
 - **Twitch emotes take priority over Yahoo codes.** Every Yahoo code is checked against all Twitch emote codes (exact match, then ignoring case). A match is **deleted from the Yahoo dropdown** (the footer says how many were removed; the emote is under Twitch Emote) and is left alone in chat for TwitchEmotes to convert. Against the upstream data checked while building this, no Yahoo code matches, so nothing is removed until your install has one; `/tep status` lists any that were.
-- **Recent** emotes and kaomoji, remembered between sessions.
+- **Favorites and Recent** across all three groups, remembered between sessions. **Right-click** any cell to pin/unpin it as a favorite (marked with a gold star).
+- **Debounced search with clear (`x`) button** and pack/category tooltips on hover.
+- **Hover and Shift-click Yahoo smileys in chat** (when `CLICKABLEEMOTES` is enabled) to see their English name/code or insert them into chat, plus **3D chat bubble** support (`C_ChatBubbles`) that coexists with TwitchEmotes bubbles.
+- **pfUI flat skin auto-detection** (toggleable with `/tep skin`) and persisted dragged window position (`/tep resetpos`).
 - **ASCII-only filter** that hides kaomoji needing special glyphs (191 of the 256 are plain ASCII).
-- **Click to insert** at the cursor, **shift-click to copy** to the Windows clipboard.
+- **Click to insert** at the cursor, **shift-click to copy** to the Windows clipboard, **right-click to favorite**.
 - **Edit box recovery.** If the chat edit box closes when you click into the search field, what you had typed is restored when you pick something.
 
 ### Commands
@@ -58,8 +61,11 @@ That is the only client mod used. TwitchEmotes states which ClassicAPI version i
 | `/tep ascii` | toggle ASCII-only kaomoji |
 | `/tep yahoo` | toggle Yahoo smileys as images in chat |
 | `/tep yahooanim` | toggle their animation in chat |
+| `/tep yahoobubbles` | toggle Yahoo smileys in 3D chat bubbles |
 | `/tep yahoostyle [classic\|advanced]` | switch the Yahoo art style (no argument toggles) |
 | `/tep always` | keep the button visible even when not typing |
+| `/tep skin` | toggle pfUI 1px flat skin (when pfUI is loaded) |
+| `/tep resetpos` | reset the picker window position back above the chat edit box |
 
 ## Kaomoji and fonts
 
@@ -124,7 +130,7 @@ If a future TwitchEmotes release renames one of those globals, override `upstrea
 
 | | TwitchEmotes | TwitchEmotes+ |
 |---|---|---|
-| Picker | nested dropdown from the minimap button, paged in 40s | two dropdowns (Twitch Emote, Kaomoji) with scrolling container menus, grid, search, recent, animated icons |
+| Picker | nested dropdown from the minimap button, paged in 40s | three dropdowns (Twitch Emote, Kaomoji, Yahoo) with scrolling container menus, grid, search, recent, animated icons |
 | Entry point | minimap button | button on the chat edit box (minimap button unchanged) |
 | Kaomoji and Yahoo emoticons | none | 256 kaomoji and 97 Yahoo emoticons with images, categorised and searchable, Yahoo smileys rendered in chat, Yahoo codes that Twitch emotes already own removed |
 | Copy to clipboard | no | shift-click |
