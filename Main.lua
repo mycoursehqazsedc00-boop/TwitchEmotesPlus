@@ -51,7 +51,13 @@ local function status()
 	DEFAULT_CHAT_FRAME:AddMessage(" Yahoo art style: " .. ((ys.GetStyle and ys.GetStyle()) or "n/a"))
 	local y = C:Resolve("yahooChat")
 	line(y.installed, "Yahoo chat images: " .. (y.installed and ((y.active and "on" or "off") .. ", animation " ..
-	     (y.animActive and "on" or "off") .. ", " .. y.count .. " codes active") or "not installed (ChatFrame_OnEvent not found)"))
+	     (y.animActive and (y.autoSleep and "on (auto-sleep)" or "on") or "off") .. ", bubbles " ..
+	     (y.bubblesActive and "on" or "off") .. ", " .. y.count .. " codes active") or "not installed (ChatFrame_OnEvent not found)"))
+	if type(_G["UpdateAddOnMemoryUsage"]) == "function" and type(_G["GetAddOnMemoryUsage"]) == "function" then
+		_G["UpdateAddOnMemoryUsage"]()
+		local kb = _G["GetAddOnMemoryUsage"]("TwitchEmotesPlus")
+		if kb then DEFAULT_CHAT_FRAME:AddMessage(" memory: " .. string.format("%.1f KB", kb)) end
+	end
 	if #y.deferred > 0 then
 		DEFAULT_CHAT_FRAME:AddMessage(" Yahoo codes left to Twitch emotes: " .. table.concat(y.deferred, " "))
 	end

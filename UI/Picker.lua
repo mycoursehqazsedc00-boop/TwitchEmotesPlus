@@ -718,13 +718,50 @@ function TEP.NewPicker(deps)
 	end
 
 	local function filter(items, q)
-		if q == "" then return items end
+		if q == "" then return items, false end
 		local out = {}
 		for i = 1, #items do
 			local it = items[i]
 			if string.find(it.lc or it.hay or "", q, 1, true) then out[#out + 1] = it end
 		end
-		return out
+		if #out > 0 then return out, false end
+
+		-- Typo-tolerant fallback via ClassicAPI's native CalculateStringEditDistance
+		local editDist = _G["CalculateStringEditDistance"]
+		local qlen = string.len(q)
+		if type(editDist) == "function" and qlen >= 3 then
+			local maxDist = (qlen >= 5) and 2 or 1
+			local scored = {}
+			for i = 1, #items do
+				local it = items[i]
+				local cand = it.lc or (it.label and string.lower(it.label))
+				if cand then
+					local best
+					if math.abs(string.len(cand) - qlen) <= maxDist then
+						local d = editDist(q, cand)
+						if d and d <= maxDist then best = d end
+					end
+					if not best and it.hay then
+						for word in string.gmatch(it.hay, "%S+") do
+							if math.abs(string.len(word) - qlen) <= maxDist then
+								local d = editDist(q, word)
+								if d and d <= maxDist and (not best or d < best) then best = d end
+							end
+						end
+					end
+					if best then scored[#scored + 1] = { item = it, dist = best, key = cand } end
+				end
+			end
+			if #scored > 0 then
+				table.sort(scored, function(a, b)
+					if a.dist ~= b.dist then return a.dist < b.dist end
+					return a.key < b.key
+				end)
+				for i = 1, #scored do out[i] = scored[i].item end
+				return out, true
+			end
+		end
+		return out, false
 	end
 
 	Recompute = function()
@@ -736,7 +773,8 @@ function TEP.NewPicker(deps)
 		else
 			base = itemsOf(cur)
 		end
-		shown = filter(base, query)
+		local isFuzzy
+		shown, isFuzzy = filter(base, query)
 		local totalRows = math.ceil(#shown / L.cols)
 		gridScroll:SetMax(math.max(0, totalRows - L.rows))
 		gridScroll:SetOffset(0, true)
@@ -747,27 +785,54 @@ function TEP.NewPicker(deps)
 			note = " " .. #yahooHidden .. " removed: Twitch emotes have the same code."
 		end
 		if query ~= "" then
-			footer:SetText("Search in all " .. GROUP_NOUN[cur.kind] .. ": " .. #shown .. " found." .. note)
+			footer:SetText("Search in all " .. GROUP_NOUN[cur.kind] .. ": " .. #shown .. (isFuzzy and " similar found." or " found.") .. note)
 		else
 			footer:SetText(GROUP_LABEL[cur.kind] .. " / " .. cur.name .. ": " .. #shown .. ". Click inserts, shift-click copies." .. note)
 		end
 	end
 
-	local searchDebounce = CreateFrame("Frame")
+	-- Prefer ClassicAPI C_Timer.NewTimer for search debounce; fall back to a
+	-- lightweight OnUpdate frame on older builds that lack C_Timer.NewTimer.
+	local hasNewTimer = type(_G["C_Timer"]) == "table" and type(_G["C_Timer"].NewTimer) == "function"
+	local searchTimer, searchDebounce
 	local searchWait = 0
-	searchDebounce:Hide()
-	searchDebounce:SetScript("OnUpdate", function(a, b)
-		searchWait = searchWait + (b or arg1 or 0)
-		if searchWait < 0.08 then return end
-		searchWait = 0
+	if not hasNewTimer then
+		searchDebounce = CreateFrame("Frame")
 		searchDebounce:Hide()
-		if cur then Recompute() end
-	end)
+		searchDebounce:SetScript("OnUpdate", function(a, b)
+			searchWait = searchWait + (b or arg1 or 0)
+			if searchWait < 0.08 then return end
+			searchWait = 0
+			searchDebounce:Hide()
+			if cur then Recompute() end
+		end)
+	end
+
+	local function cancelSearchDebounce()
+		if searchTimer then
+			searchTimer:Cancel()
+			searchTimer = nil
+		end
+		if searchDebounce then searchDebounce:Hide() end
+	end
+
+	local function scheduleSearchDebounce()
+		if hasNewTimer then
+			if searchTimer then searchTimer:Cancel() end
+			searchTimer = _G["C_Timer"].NewTimer(0.08, function()
+				searchTimer = nil
+				if cur then Recompute() end
+			end)
+		else
+			searchWait = 0
+			searchDebounce:Show()
+		end
+	end
 
 	SelectView = function(view)
 		cur = view
 		db.lastView = view.id
-		searchDebounce:Hide()
+		cancelSearchDebounce()
 		suppress = true
 		search:SetText("")
 		suppress = nil
@@ -781,16 +846,15 @@ function TEP.NewPicker(deps)
 		query = string.lower(search:GetText() or "")
 		if query ~= "" then
 			clearBtn:Show()
-			searchWait = 0
-			searchDebounce:Show()
+			scheduleSearchDebounce()
 		else
 			clearBtn:Hide()
-			searchDebounce:Hide()
+			cancelSearchDebounce()
 			if cur then Recompute() end
 		end
 	end)
 	clearBtn:SetScript("OnClick", function()
-		searchDebounce:Hide()
+		cancelSearchDebounce()
 		suppress = true
 		search:SetText("")
 		suppress = nil

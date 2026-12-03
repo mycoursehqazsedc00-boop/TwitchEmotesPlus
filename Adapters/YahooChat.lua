@@ -22,10 +22,13 @@ C:Register("yahooChat", function(c)
 	local src = c:Resolve("yahooSource")
 	local ins = c:Resolve("inserter")
 
-	local M = { active = false, animActive = false, bubblesActive = false, installed = false, count = 0, deferred = {} }
+	local M = { active = false, animActive = false, bubblesActive = false, installed = false, autoSleep = false, count = 0, deferred = {} }
 	local byToken = {}   -- lower-case wire form of a code -> item
 	local byFile = {}    -- "Folder/sheet" -> image (both art styles, for the animator)
 	local byId = {}      -- safe ASCII file stem -> item (for |Htepy:<id>|h tooltips & shift-click)
+	local MARK = "TwitchEmotesPlus\\Emotes\\Yahoo"
+	local PAT = "(|TInterface\\AddOns\\TwitchEmotesPlus\\Emotes\\(Yahoo%a*)\\([%w_]+)%.tga:[^|]*|t)"
+	local hasDisplayCallback = false
 
 	-- Fallback chat event allowlist when TwitchEmotes' Emoticons_Settings is absent
 	local DEFAULT_CHAT_EVENTS = {
@@ -49,6 +52,12 @@ C:Register("yahooChat", function(c)
 
 	local driver = CreateFrame("Frame")
 	driver:Hide()
+
+	local function wakeDriver()
+		if M.installed and M.animActive then
+			driver:Show()
+		end
+	end
 
 	local function syncDriver()
 		if M.installed and M.animActive then
@@ -262,6 +271,7 @@ C:Register("yahooChat", function(c)
 				local ok, out = pcall(rewrite, raw, false)
 				if ok and type(out) == "string" and out ~= raw and out ~= "" then
 					twe:SetText(out)
+					wakeDriver()
 				end
 			end
 			return
@@ -278,6 +288,7 @@ C:Register("yahooChat", function(c)
 				overlay:SetTextColor(r, g, b, a)
 				overlay:Show()
 				fs:Hide()
+				wakeDriver()
 				return
 			end
 		end
@@ -345,6 +356,46 @@ C:Register("yahooChat", function(c)
 		end)
 	end
 
+	local function textHasAnim(txt)
+		if not txt or not string.find(txt, MARK, 1, true) then return false end
+		for _, folder, file in string.gmatch(txt, PAT) do
+			local img = byFile[folder .. "/" .. file]
+			if img and img.anim then return true end
+		end
+		return false
+	end
+
+	local function frameHasAnim(cf)
+		if not (cf and cf:IsShown()) then return false end
+		local n = cf:GetNumRegions()
+		for j = 1, n do
+			local r = select(j, cf:GetRegions())
+			if r and r:GetObjectType() == "FontString" and textHasAnim(r:GetText()) then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function onChatRefreshed(frame)
+		if M.installed and M.animActive and not driver:IsShown() and frameHasAnim(frame) then
+			wakeDriver()
+		end
+	end
+
+	local function installDisplayCallbacks()
+		local hookedAny = false
+		for i = 1, (NUM_CHAT_WINDOWS or 10) do
+			local cf = _G["ChatFrame" .. i]
+			if cf and type(cf.AddOnDisplayRefreshedCallback) == "function" then
+				local ok = pcall(cf.AddOnDisplayRefreshedCallback, cf, onChatRefreshed)
+				if ok then hookedAny = true end
+			end
+		end
+		hasDisplayCallback = hookedAny
+		M.autoSleep = hookedAny
+	end
+
 	function M.Install()
 		if M.installed then
 			syncDriver()
@@ -361,6 +412,7 @@ C:Register("yahooChat", function(c)
 					local ok, out = pcall(rewrite, arg1, clickableEnabled())
 					-- a failure, or an empty result for a non-empty message, keeps the original
 					if ok and type(out) == "string" and (out ~= "" or arg1 == "") then
+						if out ~= arg1 and textHasAnim(out) then wakeDriver() end
 						arg1 = out
 					end
 				end
@@ -369,29 +421,41 @@ C:Register("yahooChat", function(c)
 		end
 		installHyperlinks()
 		installBubbles()
+		installDisplayCallbacks()
 		M.installed = true
-		syncDriver()
+		if not hasDisplayCallback then
+			syncDriver()
+		else
+			-- Sleep until an animated Yahoo smiley actually appears on screen.
+			for i = 1, (NUM_CHAT_WINDOWS or 10) do
+				if frameHasAnim(_G["ChatFrame" .. i]) then
+					wakeDriver()
+					break
+				end
+			end
+		end
 		return true
 	end
 
 	-- animation: rewrite the visible chat lines' Yahoo escapes to the current frame,
 	-- the same technique TwitchEmotes uses (it only handles its own folder)
-	local MARK = "TwitchEmotesPlus\\Emotes\\Yahoo"
-	local PAT = "(|TInterface\\AddOns\\TwitchEmotesPlus\\Emotes\\(Yahoo%a*)\\([%w_]+)%.tga:[^|]*|t)"
 	local clock, since = 0, 0
 
 	local function updateRegion(region)
 		local txt = region:GetText()
-		if not txt or not string.find(txt, MARK, 1, true) then return end
+		if not txt or not string.find(txt, MARK, 1, true) then return false end
+		local hasAnim = false
 		local new = string.gsub(txt, PAT, function(whole, folder, file)
 			local img = byFile[folder .. "/" .. file]
 			local a = img and img.anim
 			if a then
+				hasAnim = true
 				return escapeFor(img, math.floor((clock * a.framerate) % a.nFrames))
 			end
 			return whole
 		end)
 		if new ~= txt and new ~= "" then region:SetText(new) end
+		return hasAnim
 	end
 
 	driver:SetScript("OnUpdate", function(a, b)
@@ -404,24 +468,30 @@ C:Register("yahooChat", function(c)
 		since = since + el
 		if since < 0.1 then return end
 		since = 0
+		local anyAnim = false
 		for i = 1, (NUM_CHAT_WINDOWS or 10) do
 			local cf = _G["ChatFrame" .. i]
 			if cf and cf:IsShown() then
 				local n = cf:GetNumRegions()
 				for j = 1, n do
 					local r = select(j, cf:GetRegions())
-					if r and r:GetObjectType() == "FontString" then updateRegion(r) end
+					if r and r:GetObjectType() == "FontString" then
+						if updateRegion(r) then anyAnim = true end
+					end
 				end
 			end
 		end
 		if M.bubblesActive and C_ChatBubbles and C_ChatBubbles.GetAllChatBubbles then
 			for _, bubble in ipairs(C_ChatBubbles.GetAllChatBubbles()) do
 				if bubble.tepOverlay and bubble.tepOverlay:IsShown() then
-					updateRegion(bubble.tepOverlay)
+					if updateRegion(bubble.tepOverlay) then anyAnim = true end
 				elseif bubble.tweOverlay and bubble.tweOverlay:IsShown() then
-					updateRegion(bubble.tweOverlay)
+					if updateRegion(bubble.tweOverlay) then anyAnim = true end
 				end
 			end
+		end
+		if hasDisplayCallback and not anyAnim then
+			driver:Hide()
 		end
 	end)
 
